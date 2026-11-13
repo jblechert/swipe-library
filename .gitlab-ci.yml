@@ -1,0 +1,27 @@
+default:
+  image: "gitlab.futo.org:5050/keyboard/latinime/gradle:latest"
+
+variables:
+  GIT_SUBMODULE_STRATEGY: recursive
+  GIT_SUBMODULE_FORCE_HTTPS: "true"
+  GIT_STRATEGY: clone
+  GIT_DEPTH: 1
+
+stages:
+  - build
+
+buildRelease:
+  stage: build
+  tags:
+    - docker
+  before_script:
+    - apt update && apt install -y python3-venv cmake ninja-build
+    - git fetch origin $CI_COMMIT_BRANCH:$CI_COMMIT_BRANCH master:master
+  script:
+    - make android
+    - cd android && ./gradlew assembleRelease && cd ..
+  artifacts:
+    name: "android-aar"
+    paths:
+      - android/build/outputs/aar/*.aar
+  when: manual
