@@ -22,7 +22,8 @@ class SwipeDecoder(
     useExpansion: Boolean = true,
     freqKey: String = "f",
     lmModelPath: String? = null,
-    lmVocabPath: String? = null
+    lmVocabPath: String? = null,
+    scoringPath: String? = null,
 ) : AutoCloseable {
     //@Keep
     data class Result(val word: String, val score: Float, val ctcScore: Float = 0f, val lmScore: Float = 0f)
@@ -63,7 +64,8 @@ class SwipeDecoder(
             encoderPath, decoderPath,
             threads, beamWidth, topK,
             useExpansion, freqKey,
-            lmModelPath, lmVocabPath
+            lmModelPath, lmVocabPath,
+            scoringPath,
         )
         require(handle != 0L) { "Failed to initialize SwipeDecoder from $encoderPath" }
     }
@@ -217,6 +219,7 @@ class SwipeDecoder(
         threads: Int, beamWidth: Int, topK: Int,
         useExpansion: Boolean, freqKey: String,
         lmModelPath: String?, lmVocabPath: String?,
+        scoringPath: String?,
     ): Long
 
     private external fun nativeRecognize(

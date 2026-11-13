@@ -69,7 +69,8 @@ Java_org_futo_ml_inference_SwipeDecoder_nativeInit(
     jstring encoderPath, jstring decoderPath,
     jint threads, jint beamWidth, jint topK,
     jboolean useExpansion, jstring freqKeyStr,
-    jstring lmModelPath, jstring lmVocabPath
+    jstring lmModelPath, jstring lmVocabPath,
+    jstring scoringPath
 ) {
     SwipeEngine::Config config;
     config.encoder_path  = jstr_or_empty(env, encoderPath);
@@ -80,6 +81,7 @@ Java_org_futo_ml_inference_SwipeDecoder_nativeInit(
 
     config.lm_model_path = jstr_or_empty(env, lmModelPath);
     config.lm_vocab_path = jstr_or_empty(env, lmVocabPath);
+    config.scoring_path  = jstr_or_empty(env, scoringPath);
 
     LOGI("nativeInit: encoder=%s decoder=%s",
          config.encoder_path.c_str(),
