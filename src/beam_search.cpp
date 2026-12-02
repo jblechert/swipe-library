@@ -455,7 +455,8 @@ void TrieBeamSearch::decode_with_scores_multi(
 
 void TrieBeamSearch::finish_decode(
     std::vector<DecodedWord> &words_out,
-    int top_k
+    int top_k,
+    bool dedup_case_insensitive
 ) {
     std::sort(words_out.begin(), words_out.end(),
               [](const auto& a, const auto& b) {
@@ -467,9 +468,11 @@ void TrieBeamSearch::finish_decode(
         std::unordered_set<std::string> seen_words;
 
         for (int i = 0; i<words_out.size(); i++) {
-            std::string word = words_out[i].word;
-            std::transform(word.begin(), word.end(), word.begin(),
-                        [](unsigned char c) { return std::tolower(c); });
+            // FIX(german-swipe): codepoint-level lowercase (ASCII + Latin-1 /
+            // Latin Extended-A by default) instead of byte-wise std::tolower,
+            // so 'Über'/'über' dedup like 'Haus'/'haus' already did.
+            std::string word = dedup_case_insensitive ? utf8_tolower(words_out[i].word)
+                                                      : words_out[i].word;
 
             if (seen_words.find(word) != seen_words.end()) {
                 words_out.erase(words_out.begin() + i);

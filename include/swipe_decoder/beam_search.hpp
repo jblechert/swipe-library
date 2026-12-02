@@ -168,7 +168,8 @@ public:
      * Finishes iterative decode (via decode_with_scores/decode_with_scores_multi).
      * Sorts words and limits them to maximum candidates.
      */
-    void finish_decode(std::vector<DecodedWord> &words_out, int top_k = 3);
+    void finish_decode(std::vector<DecodedWord> &words_out, int top_k = 3,
+                       bool dedup_case_insensitive = true);
 
     // Setters
     inline void set_scoring(const ScoringParams &new_scoring) {

@@ -18,11 +18,21 @@ namespace swipe_decoder {
  */
 void set_case_mapping(const int* from, const int* to, std::size_t n);
 
-/** Binary-search the installed table; identity on miss. */
+/**
+ * Binary-search the installed table; on miss fall back to the built-in
+ * Latin-1 Supplement / Latin Extended-A mapping (identity elsewhere).
+ */
 int case_lookup_lower(int cp);
 
 /**
- * ASCII fast path + installed-table lookup
+ * Built-in simple lowercase for U+00C0..U+017F (matches
+ * java.lang.Character.toLowerCase); identity for every other codepoint.
+ * Active even when no table was installed via set_case_mapping().
+ */
+int builtin_latin_lower(int cp);
+
+/**
+ * ASCII fast path + installed-table lookup + built-in Latin fallback
  */
 inline int unicode_tolower(int cp) {
     if (cp >= 'A' && cp <= 'Z') return cp + 32;
