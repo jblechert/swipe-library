@@ -38,5 +38,29 @@
         "alpha": 0.6387,
         "gamma_prune": 0.1902,
         "beta_prune": 1.2727
+    },
+    "encoder:honorable_sturgeon decoder:magic_macaw_de_v1": {
+        "gamma": 0.09503324510574113,
+        "lambda": 0.043709719027922964,
+        "beta": 0.7650064022612094,
+        "alpha": 0.0,
+        "gamma_prune": 0.4234,
+        "beta_prune": 1.0382
+    },
+    "encoder:honorable_sturgeon contextlm:german_context_lm_v3": {
+        "gamma": 0.4056,
+        "lambda": 0.0176,
+        "beta": 0.9866,
+        "alpha": 0.6459,
+        "gamma_prune": 0.4234,
+        "beta_prune": 1.0382
+    },
+    "encoder:honorable_sturgeon decoder:magic_macaw_de_v1 contextlm:german_context_lm_v3": {
+        "gamma": 0.09503324510574113,
+        "lambda": 0.043709719027922964,
+        "beta": 0.7650064022612094,
+        "alpha": 0.6387,
+        "gamma_prune": 0.4234,
+        "beta_prune": 1.0382
     }
 }

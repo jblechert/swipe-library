@@ -98,6 +98,10 @@ if(HAVE_EXECUTORCH AND ETI_IS_TOP_LEVEL)
     target_link_libraries(eval_accuracy PRIVATE swipe_decoder)
     target_link_executorch(eval_accuracy)
 
+    add_executable(extract_features targets/extract_features.cpp)
+    target_link_libraries(extract_features PRIVATE swipe_decoder)
+    target_link_executorch(extract_features)
+
 
     find_library(MICROHTTPD_LIBRARY NAMES microhttpd)
 

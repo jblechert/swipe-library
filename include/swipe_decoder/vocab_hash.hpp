@@ -97,27 +97,41 @@ inline uint64_t wyhash(const void* key, size_t len, uint64_t seed = 0) {
 }
 
 // Multiply-shift bucket assignment: bucket = (a * key) >> (64 - log2(num_buckets))
-// Constants are odd 64-bit numbers for good distribution.
+// Constants are odd 64-bit numbers for good distribution. A0 and A1 must keep
+// their positions and values: models trained against them (the English
+// hungry_jellyfish among them) would otherwise read different buckets.
 static constexpr uint64_t MULSHIFT_A0 = 0x9E3779B97F4A7C15ULL;  // golden ratio
 static constexpr uint64_t MULSHIFT_A1 = 0x517CC1B727220A95ULL;
+static constexpr uint64_t MULSHIFT_A2 = 0xD6E8FEB86659FD93ULL;
+static constexpr uint64_t MULSHIFT_A3 = 0xA24BAED4963EE407ULL;
+
+static constexpr uint64_t MULSHIFT_A[4] = {
+    MULSHIFT_A0, MULSHIFT_A1, MULSHIFT_A2, MULSHIFT_A3,
+};
+static constexpr int MAX_HASHES = 4;
 
 inline uint32_t multiply_shift(uint64_t key, uint64_t a, int shift) {
     return static_cast<uint32_t>((a * key) >> shift);
 }
 
 /**
- * Compute 2 hash bucket indices for a word using wyhash + multiply-shift.
- * num_buckets must be a power of 2.
+ * Compute num_hashes bucket indices for a word using wyhash + multiply-shift.
+ * num_buckets must be a power of 2; num_hashes must not exceed MAX_HASHES.
+ * The Python side (10_train_context_lm.py) mirrors this exactly — a mismatch
+ * trains buckets that inference never reads.
  */
 inline void compute_hash_indices_wy(
     const char* word, size_t len,
     int num_buckets,
-    uint32_t out[2]
+    uint32_t* out,
+    int num_hashes = 2
 ) {
+    if (num_hashes > MAX_HASHES) num_hashes = MAX_HASHES;
     int shift = 64 - __builtin_ctz(num_buckets);
     uint64_t key = wyhash(word, len);
-    out[0] = multiply_shift(key, MULSHIFT_A0, shift);
-    out[1] = multiply_shift(key, MULSHIFT_A1, shift);
+    for (int k = 0; k < num_hashes; ++k) {
+        out[k] = multiply_shift(key, MULSHIFT_A[k], shift);
+    }
 }
 
 }  // namespace swipe_decoder

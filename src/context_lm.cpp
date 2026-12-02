@@ -65,7 +65,7 @@ struct ContextLMScorer::Impl {
                 const uint32_t*& hashes_out, uint32_t* oov_buf,
                 bool allow_lowercase_fallback = true) const {
         
-        static uint32_t hash[2];
+        static uint32_t hash[MAX_HASHES];
 
         auto it = word2id.find(word);
         if(it == word2id.end() && allow_lowercase_fallback) {
@@ -79,7 +79,8 @@ struct ContextLMScorer::Impl {
             id_out = it->second;
             hashes_out = oov_buf;
         } else {
-            compute_hash_indices_wy(word.c_str(), word.length(), emb_num_buckets, hash);
+            compute_hash_indices_wy(word.c_str(), word.length(), emb_num_buckets,
+                                    hash, cfg_num_hashes);
             hashes_out = hash;
             id_out = emb_num_exact;
         }
@@ -352,7 +353,20 @@ static bool prepare_pte(ContextLMScorer::Impl& impl, const std::string& pte_path
         return false;
     }
     impl.cfg_max_context_len = input_meta->sizes()[1];
-    impl.cfg_num_hashes = 2;
+
+    // Derive the hash count from the model rather than assuming 2. The second
+    // forward input is context_hashes [1, L, K], so the exported graph already
+    // states how many buckets per word it was trained with. Hard-coding this
+    // would tie every context LM to the same K — the English hungry_jellyfish
+    // uses 2, and a model trained with more would be silently misread.
+    auto hash_meta = meta->input_tensor_meta(1);
+    if (hash_meta.ok() && hash_meta->sizes().size() >= 3) {
+        impl.cfg_num_hashes = hash_meta->sizes()[2];
+    } else {
+        fprintf(stderr, "ContextLMScorer: cannot read hash input shape, "
+                        "falling back to 2\n");
+        impl.cfg_num_hashes = 2;
+    }
 
     return true;
 }
