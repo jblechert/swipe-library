@@ -270,7 +270,7 @@ int main(int argc, char* argv[]) {
                 num_bad++;
             }
             std::cout << " ";
-            std::cout << j["id"].get<int>();
+            std::cout << j.value("id", static_cast<int>(line_num));  // FIX(german-swipe): context JSONL has no "id"
             std::cout << " ";
             std::cout << tgt;
             std::cout << ":";

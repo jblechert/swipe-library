@@ -135,6 +135,10 @@ if(ETI_IS_TOP_LEVEL AND NOT ANDROID)
     add_executable(test_vocab_hash tests/test_vocab_hash.cpp)
     target_include_directories(test_vocab_hash PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
+    # FIX(german-swipe): built-in Latin-1/Latin Extended-A lowercase
+    add_executable(test_unicode_case tests/test_unicode_case.cpp)
+    target_link_libraries(test_unicode_case PRIVATE swipe_decoder)
+
     if(HAVE_EXECUTORCH)
         add_executable(test_engine tests/test_engine.cpp)
         target_link_libraries(test_engine PRIVATE swipe_decoder)
@@ -172,7 +176,23 @@ function(make_includable input_file output_file)
     file(READ ${input_file} content)
     set(delim "for_c++_include")
     set(content "R\"${delim}(\n${content})${delim}\"")
-    file(WRITE ${output_file} "${content}")
+    # FIX(german-swipe): only rewrite when the content changed, so a plain
+    # re-configure does not force engine.cpp to recompile.
+    set(old_content "")
+    if(EXISTS ${output_file})
+        file(READ ${output_file} old_content)
+    endif()
+    if(NOT "${old_content}" STREQUAL "${content}")
+        file(WRITE ${output_file} "${content}")
+    endif()
 endfunction(make_includable)
 
-make_includable(models/scoring.json include/generated/scoring.json)
+# Scoring table: models/scoring.json is embedded into engine.cpp as the
+# DEFAULT_SCORING raw string (src/engine.cpp: #include "generated/scoring.json").
+# FIX(german-swipe): register it as a configure dependency. Without this an
+# edit to models/scoring.json alone did not re-run CMake (neither ninja nor the
+# Gradle externalNativeBuild noticed), so the AAR could ship a stale table.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             ${CMAKE_CURRENT_SOURCE_DIR}/models/scoring.json)
+make_includable(${CMAKE_CURRENT_SOURCE_DIR}/models/scoring.json
+                ${CMAKE_CURRENT_SOURCE_DIR}/include/generated/scoring.json)

@@ -48,12 +48,12 @@
         "beta_prune": 1.0382
     },
     "encoder:honorable_sturgeon contextlm:german_context_lm_v3": {
-        "gamma": 0.4056,
-        "lambda": 0.0176,
-        "beta": 0.9866,
-        "alpha": 0.6459,
-        "gamma_prune": 0.4234,
-        "beta_prune": 1.0382
+        "gamma": 0.0077,
+        "lambda": 0.0146,
+        "beta": 3.5080,
+        "alpha": 0.6368,
+        "gamma_prune": 0.4336,
+        "beta_prune": 0.6859
     },
     "encoder:honorable_sturgeon decoder:magic_macaw_de_v1 contextlm:german_context_lm_v3": {
         "gamma": 0.09503324510574113,
@@ -62,5 +62,29 @@
         "alpha": 0.6387,
         "gamma_prune": 0.4234,
         "beta_prune": 1.0382
+    },
+    "encoder:honorable_sturgeon contextlm:chosen_planarian": {
+        "gamma": 0.0422,
+        "lambda": 0.0244,
+        "beta": 3.0490,
+        "alpha": 0.6638,
+        "gamma_prune": 0.2566,
+        "beta_prune": 1.0054
+    },
+    "encoder:honorable_sturgeon decoder:magic_macaw contextlm:chosen_planarian": {
+        "gamma": 0.1017,
+        "lambda": 0.0059,
+        "beta": 2.3241,
+        "alpha": 0.7016,
+        "gamma_prune": 0.1902,
+        "beta_prune": 1.2727
+    },
+    "encoder:honorable_sturgeon contextlm:german_context_lm_v4": {
+        "gamma": 0.0116,
+        "lambda": 0.0117,
+        "beta": 3.508,
+        "alpha": 0.8406,
+        "gamma_prune": 0.4336,
+        "beta_prune": 0.6859
     }
 }

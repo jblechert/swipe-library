@@ -180,7 +180,7 @@ $(ET_HOST)/libexecutorch.a: $(ET_ROOT)/CMakeLists.txt | $(VENV_PYTHON) patch-et
 	$(VENV_CMAKE) -B $(ET_HOST) -S $(ET_ROOT) -DCMAKE_BUILD_TYPE=Release $(ET_CMAKE_FLAGS)
 	$(VENV_CMAKE) --build $(ET_HOST) -j$(JOBS)
 
-build/libswipe_decoder.a: $(ET_HOST)/libexecutorch.a CMakeLists.txt $(wildcard src/*.cpp include/swipe_decoder/*.hpp tests/*.cpp targets/*.cpp benchmark/*.cpp)
+build/libswipe_decoder.a: $(ET_HOST)/libexecutorch.a CMakeLists.txt models/scoring.json $(wildcard src/*.cpp include/swipe_decoder/*.hpp tests/*.cpp targets/*.cpp benchmark/*.cpp)
 	cmake -B build -DCMAKE_BUILD_TYPE=Release .
 	cmake --build build -j$(JOBS)
 
@@ -196,6 +196,7 @@ host-no-et: CMakeLists.txt $(wildcard src/*.cpp include/swipe_decoder/*.hpp)
 test: host
 	build/test_beam_search
 	build/test_vocab_hash
+	build/test_unicode_case
 	build/test_engine
 
 bench: host
@@ -396,7 +397,7 @@ $(ET_ROOT)/cmake-out-$(1)/libexecutorch.a: $(ET_ROOT)/CMakeLists.txt | $(VENV_PY
 		$(ET_CMAKE_FLAGS)
 	$(VENV_CMAKE) --build $(ET_ROOT)/cmake-out-$(1) -j$(JOBS)
 
-build-android-$(1)/libswipe_jni.so: $(ET_ROOT)/cmake-out-$(1)/libexecutorch.a CMakeLists.txt $(wildcard src/*.cpp include/swipe_decoder/*.hpp jni/*.cpp tests/*.cpp targets/*.cpp benchmark/*.cpp)
+build-android-$(1)/libswipe_jni.so: $(ET_ROOT)/cmake-out-$(1)/libexecutorch.a CMakeLists.txt models/scoring.json $(wildcard src/*.cpp include/swipe_decoder/*.hpp jni/*.cpp tests/*.cpp targets/*.cpp benchmark/*.cpp)
 	@test -f "$(TOOLCHAIN)" || { echo "Error: NDK toolchain not found at $(TOOLCHAIN)" >&2; exit 1; }
 	cmake -B build-android-$(1) \
 		$(ANDROID_CMAKE_FLAGS) -DANDROID_ABI=$(1) \
