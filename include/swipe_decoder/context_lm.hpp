@@ -61,6 +61,13 @@ public:
     bool is_loaded() const;
 
     /**
+     * True for models whose context starts with a sentence-start token (the
+     * "v4" vocabulary format): they score candidates for an empty context too,
+     * and keep cased variants of a word ("Sie"/"sie") as separate candidates.
+     */
+    bool scores_empty_context() const;
+
+    /**
      * Score candidate words given context.
      *
      * Runs backbone to get h, then scores each candidate via dot product
