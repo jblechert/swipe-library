@@ -31,6 +31,16 @@ using executorch::runtime::Error;
 
 namespace swipe_decoder {
 
+// fp16 -> fp32 through a 64k-entry table (built once), for the fp16 rows of tables.bin
+static inline float half_to_float(uint16_t h) {
+    static const std::vector<float> lut = [] {
+        std::vector<float> t(65536);
+        for (uint32_t i = 0; i < 65536; ++i) t[i] = fp16_to_fp32(static_cast<uint16_t>(i));
+        return t;
+    }();
+    return lut[h];
+}
+
 struct ContextLMScorer::Impl {
     ContextLMMetadata metadata;
     std::unique_ptr<Module> module;
@@ -54,7 +64,8 @@ struct ContextLMScorer::Impl {
     bool q8 = false;
     void* q8_map = nullptr;
     size_t q8_size = 0;
-    const int8_t* exact_q = nullptr;   // [num_exact * embed_dim]
+    const int8_t* exact_q = nullptr;   // [num_exact * embed_dim]  (int8 rows), or
+    const uint16_t* exact_h = nullptr; // [num_exact * embed_dim]  (fp16 rows, exact_scale unused)
     const float* exact_scale = nullptr; // [num_exact]
     const int8_t* hash_q = nullptr;    // [num_buckets * embed_dim]  (input side)
     const float* hash_scale = nullptr;  // [num_buckets]
@@ -193,7 +204,7 @@ struct ContextLMScorer::Impl {
         module.reset();
         if (q8_map) { munmap(q8_map, q8_size); q8_map = nullptr; q8_size = 0; }
         q8_tail_n = 0; q8_tail_key = nullptr; q8_tail_logp = nullptr; q8_tail_bin = nullptr;
-        q8 = false; exact_q = nullptr; hash_q = nullptr; exact_scale = nullptr; hash_scale = nullptr;
+        q8 = false; exact_q = nullptr; exact_h = nullptr; hash_q = nullptr; exact_scale = nullptr; hash_scale = nullptr;
         loaded = false;
         cache_valid = false;
     }
@@ -354,9 +365,14 @@ struct ContextLMScorer::Impl {
             float* x = embedded_buf.data() + static_cast<size_t>(i) * E;
             const int64_t id = context_ids_buf[i];
             if (id < emb_num_exact) {
-                const int8_t* q = exact_q + static_cast<size_t>(id) * E;
-                const float sc = exact_scale[id];
-                for (int d = 0; d < E; ++d) x[d] = sc * q[d];
+                if (exact_h) {
+                    const uint16_t* q = exact_h + static_cast<size_t>(id) * E;
+                    for (int d = 0; d < E; ++d) x[d] = half_to_float(q[d]);
+                } else {
+                    const int8_t* q = exact_q + static_cast<size_t>(id) * E;
+                    const float sc = exact_scale[id];
+                    for (int d = 0; d < E; ++d) x[d] = sc * q[d];
+                }
             } else {
                 std::fill(x, x + E, 0.0f);
                 for (int k = 0; k < K; ++k) {
@@ -379,7 +395,10 @@ struct ContextLMScorer::Impl {
 
         if (static_cast<int>(word_id) < emb_num_exact) {
             // Exact embedding
-            if (q8) {
+            if (q8 && exact_h) {
+                const uint16_t* q = exact_h + static_cast<size_t>(word_id) * E;
+                for (int d = 0; d < E; ++d) dot += h[d] * half_to_float(q[d]);
+            } else if (q8) {
                 const int8_t* q = exact_q + static_cast<size_t>(word_id) * E;
                 for (int d = 0; d < E; ++d) dot += h[d] * q[d];
                 dot *= exact_scale[word_id];
@@ -607,12 +626,13 @@ static bool extract_embeddings_from_pte(
 // embedding extraction, forward-method load, max_context_len derivation.
 // Leaves impl in a state where impl->vocab has NOT been built yet.
 // ---- int8 tables (written by 20_export_lm4.py --int8-tables) ----
-// Little-endian file: magic "LM4Q", then uint32 version (2), num_exact N, num_buckets B,
+// Little-endian file: magic "LM4Q", then uint32 version (3), num_exact N, num_buckets B,
 // embed_dim E, num_hashes K, score_rows R (1 or B), the byte offsets of the sections
 // exact_scale f32[N], exact_bias f32[N], hash_scale f32[B], score_hash_bias f32[B],
 // score_hash_rows f32[R*E], exact_q i8[N*E], hash_q i8[B*E], then the tail size T and the
-// offsets of tail_key u64[T] (wyhash of the word, ascending), tail_logp f32[T], tail_bin u16[T].
-// Values: row = scale * q.
+// offsets of tail_key u64[T] (wyhash of the word, ascending), tail_logp f32[T], tail_bin u16[T],
+// and exact_dtype (0: exact rows int8, row = scale * q; 1: exact rows fp16 [N*E], scales unused).
+// Hash rows are always int8.
 static bool load_q8_tables(ContextLMScorer::Impl& impl, const std::string& path) {
     int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
@@ -623,7 +643,7 @@ static bool load_q8_tables(ContextLMScorer::Impl& impl, const std::string& path)
     ::close(fd);
     if (map == MAP_FAILED) return false;
     const char* base = static_cast<const char*>(map);
-    uint32_t hd[17];
+    uint32_t hd[18];
     std::memcpy(hd, base + 4, sizeof hd);
     const uint32_t N = hd[1], B = hd[2], E = hd[3], K = hd[4], R = hd[5];
     const uint32_t* off = hd + 6;   // 7 offsets
@@ -632,9 +652,11 @@ static bool load_q8_tables(ContextLMScorer::Impl& impl, const std::string& path)
         munmap(map, size);
         return false;
     };
-    if (std::memcmp(base, "LM4Q", 4) != 0 || hd[0] != 2) return fail("magic/version");
+    if (std::memcmp(base, "LM4Q", 4) != 0 || hd[0] != 3 || hd[17] > 1) return fail("magic/version");
     if (N == 0 || B == 0 || E == 0 || K == 0 || K > MAX_HASHES || (R != 1 && R != B)) return fail("sizes");
-    const uint64_t need[7] = {4ull * N, 4ull * N, 4ull * B, 4ull * B, 4ull * R * E, 1ull * N * E, 1ull * B * E};
+    const bool exact_fp16 = hd[17] == 1;
+    const uint64_t need[7] = {4ull * N, 4ull * N, 4ull * B, 4ull * B, 4ull * R * E,
+                              (exact_fp16 ? 2ull : 1ull) * N * E, 1ull * B * E};
     for (int i = 0; i < 7; ++i)
         if (off[i] % 4 != 0 || static_cast<uint64_t>(off[i]) + need[i] > size) return fail("section bounds");
     const uint32_t T = hd[13], *toff = hd + 14;
@@ -656,7 +678,8 @@ static bool load_q8_tables(ContextLMScorer::Impl& impl, const std::string& path)
     impl.hash_embed.assign(hr, hr + static_cast<size_t>(R) * E);
     if (std::all_of(impl.hash_embed.begin(), impl.hash_embed.end(), [](float v) { return v == 0.0f; }))
         std::vector<float>().swap(impl.hash_embed);
-    impl.exact_q = reinterpret_cast<const int8_t*>(base + off[5]);
+    if (exact_fp16) impl.exact_h = reinterpret_cast<const uint16_t*>(base + off[5]);
+    else impl.exact_q = reinterpret_cast<const int8_t*>(base + off[5]);
     impl.hash_q = reinterpret_cast<const int8_t*>(base + off[6]);
     impl.q8_tail_n = T;
     if (T) {
@@ -664,8 +687,8 @@ static bool load_q8_tables(ContextLMScorer::Impl& impl, const std::string& path)
         impl.q8_tail_logp = reinterpret_cast<const float*>(base + toff[1]);
         impl.q8_tail_bin = reinterpret_cast<const uint16_t*>(base + toff[2]);
     }
-    fprintf(stderr, "ContextLMScorer: int8 tables %s (exact=[%u, %u], hash=[%u, %u], tail %u, %zu bytes, mapped)\n",
-            path.c_str(), N, E, B, E, T, size);
+    fprintf(stderr, "ContextLMScorer: tables %s (exact=[%u, %u] %s, hash=[%u, %u] int8, tail %u, %zu bytes, mapped)\n",
+            path.c_str(), N, E, exact_fp16 ? "fp16" : "int8", B, E, T, size);
     return true;
 }
 
