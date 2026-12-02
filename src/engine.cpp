@@ -4,6 +4,7 @@
 #include "swipe_decoder/itrie.h"
 
 #include <iostream>
+#include <unordered_set>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -77,6 +78,16 @@ struct SwipeEngine::Impl {
     std::vector<ITrie *> itries;
     std::unique_ptr<TrieBeamSearch> beam_search;
     std::unique_ptr<ContextLMScorer> lm_scorer;
+
+    // Look-back (German v4 LM): the candidates of the most recent finished swipes, so that the
+    // previous word can be re-decided once the next one is known. `memo_last` is the swipe being
+    // decoded (re-recorded while its context is unchanged), `memo_before` the one before it.
+    struct SwipeMemo {
+        bool valid = false;
+        std::vector<std::string> ctx;
+        std::vector<std::pair<std::string, float>> cands;   // word, final score
+    };
+    SwipeMemo memo_last, memo_before;
 
     std::unordered_map<std::string, ScoringParams> scoring_map;
     std::unordered_map<MultiModelMode, ScoringParams> curr_scoring;
@@ -652,6 +663,25 @@ bool SwipeEngine::setMode(const Mode& mode) {
 }
 
 
+// Look-back weights: a = weight of the following word's log probability, margin = required lead
+// (in final-score units) before the previous word is replaced. Measured on forum sentences with
+// real traces; a = 0 switches it off.
+static float g_lookback_a = 0.6f;
+static float g_lookback_margin = 1.0f;
+void debug_set_lookback(float a, float margin) { g_lookback_a = a; g_lookback_margin = margin; }
+
+// First letter to upper case (ASCII and Latin-1 letters), as the keyboard's auto-capitalisation.
+static std::string capitalise_first(const std::string& word) {
+    auto cps = utf8_to_codepoints(word);
+    if (cps.empty()) return word;
+    int& c = cps[0];
+    if ((c >= 'a' && c <= 'z') || (c >= 0xE0 && c <= 0xFE && c != 0xF7)) c -= 0x20;
+    else return word;
+    std::string out;
+    for (int cp : cps) utf8_encode_one(cp, out);
+    return out;
+}
+
 std::vector<DecodedWord> SwipeEngine::recognize_multi(
     std::vector<SwipeSeg> left,
     std::vector<SwipeSeg> right,
@@ -662,8 +692,12 @@ std::vector<DecodedWord> SwipeEngine::recognize_multi(
 ) {
     if (!impl_->ready) return {};
 
+    // A v4 context LM starts every context with a sentence-start token, so it
+    // also scores the first word of a text (empty context).
+    const bool lm_v4 = impl_->lm_scorer && impl_->lm_scorer->is_loaded()
+                       && impl_->lm_scorer->scores_empty_context();
     bool use_lm = impl_->lm_scorer && impl_->lm_scorer->is_loaded()
-                  && !context_words.empty() && (impl_->config.alpha != 0.0f);
+                  && (!context_words.empty() || lm_v4) && (impl_->config.alpha != 0.0f);
     bool use_decoder = (left.size() + right.size()) == 1;
 
     impl_->quick_update_scoring(0 
@@ -753,7 +787,10 @@ std::vector<DecodedWord> SwipeEngine::recognize_multi(
             weight, beam_width
         );
     }
-    impl_->beam_search->finish_decode(results, decode_top_k);
+    // With a cased LM, "Sie" and "sie" stay separate candidates until the LM
+    // has scored them; the case-insensitive dedup then runs after the rerank.
+    const bool keep_case_variants = use_lm && lm_v4;
+    impl_->beam_search->finish_decode(results, decode_top_k, !keep_case_variants);
     auto t2 = Clock::now();
 
     tm.resample_us = impl_->resample_us_val;
@@ -784,19 +821,99 @@ std::vector<DecodedWord> SwipeEngine::recognize_multi(
                 [](const DecodedWord& a, const DecodedWord& b) {
                     return a.final_score > b.final_score;
                 });
+            if (keep_case_variants) {
+                // keep the best-scored spelling of each word
+                std::unordered_set<std::string> seen;
+                size_t w = 0;
+                for (size_t r = 0; r < results.size(); ++r) {
+                    if (seen.insert(utf8_tolower(results[r].word)).second) {
+                        if (w != r) results[w] = std::move(results[r]);
+                        ++w;
+                    }
+                }
+                results.resize(w);
+            }
             if (static_cast<int>(results.size()) > top_k) results.resize(top_k);
 
             // Preserve CTC top-1 in the visible slate.
             if (!ctc_top.word.empty()) {
                 bool present = false;
-                for (const auto& r : results) if (r.word == ctc_top.word) { present = true; break; }
-                if (!present && !results.empty()) results.back() = ctc_top;
+                const std::string ctc_top_lower = keep_case_variants ? utf8_tolower(ctc_top.word) : std::string();
+                for (const auto& r : results) {
+                    if (r.word == ctc_top.word
+                        || (keep_case_variants && utf8_tolower(r.word) == ctc_top_lower)) { present = true; break; }
+                }
+                // FIX(german-swipe): only when the slate has room for more
+                // than one word. With top_k == 1 this used to overwrite the LM
+                // rerank's winner with the raw-CTC best, i.e. silently disable
+                // the LM (trap T2 for host evals). Device uses top_k=4: unchanged.
+                if (!present && results.size() > 1) results.back() = ctc_top;
             }
         } else {
             ELOG("SwipeEngine: LM score count mismatch (%zu vs %zu), skipping rerank\n",
                  lm_scores.size(), results.size());
         }
     }
+    // ---- 8. Look-back: re-decide the previous swiped word ------------------
+    // "am besten" / "an besten": the word that follows often settles what the LM could not know
+    // when the previous word was decoded. When this swipe directly follows the previous one
+    // (its context is the previous context plus that swipe's first result, as committed), each
+    // alternative A of the previous swipe is scored as
+    //     final(A) + a * log p(this word | context with A)
+    // and, if one beats the committed word by a margin, it is reported as an extra result whose
+    // word starts with LOOKBACK_MARKER (the caller replaces the previous word and must not show
+    // the entry). log p = LM score minus the level of that context; the level is the score of a
+    // word the LM cannot know, up to a constant that is the same for every alternative.
+    // Only for full decodes (top_k > 1), i.e. not for the previews while the finger moves.
+    if (lm_v4 && use_lm && top_k > 1 && !results.empty() && g_lookback_a > 0.0f) {
+        auto& last = impl_->memo_last;
+        auto& before = impl_->memo_before;
+        if (!(last.valid && last.ctx == context_words)) before = last;
+        last.valid = true;
+        last.ctx = context_words;
+        last.cands.clear();
+        for (size_t i = 0; i < results.size() && i < 4; ++i)
+            last.cands.emplace_back(results[i].word, results[i].final_score);
+
+        const auto& p = before;
+        const size_t n = context_words.empty() ? 0 : context_words.size() - 1;
+        bool follows = p.valid && p.cands.size() > 1 && !context_words.empty()
+                       && (p.ctx.size() == n || p.ctx.size() == n + 1);
+        if (follows) {      // the caller keeps the last 16 words: the older context may be one longer
+            const size_t off = p.ctx.size() - n;
+            follows = std::equal(p.ctx.begin() + off, p.ctx.end(), context_words.begin());
+        }
+        bool capped = false;
+        if (follows) {
+            const std::string& committed = context_words.back();
+            if (committed == p.cands[0].first) capped = false;
+            else if (committed == capitalise_first(p.cands[0].first)) capped = true;   // auto-caps
+            else follows = false;                       // the user chose or typed something else
+        }
+        if (follows) {
+            const std::vector<std::string> probe = {results[0].word, std::string("\x01\x01")};
+            std::vector<std::string> ctx = context_words;
+            std::vector<float> joint(p.cands.size(), 0.0f);
+            bool ok = true;
+            for (size_t k = p.cands.size(); k-- > 0 && ok;) {      // k = 0 last: leaves the real
+                ctx.back() = capped ? capitalise_first(p.cands[k].first) : p.cands[k].first;   // context cached
+                auto s = impl_->lm_scorer->score(ctx, probe);
+                if (s.size() != 2) { ok = false; break; }
+                joint[k] = p.cands[k].second + g_lookback_a * (s[0] - s[1]);
+            }
+            size_t best = 0;
+            for (size_t k = 1; ok && k < joint.size(); ++k) if (joint[k] > joint[best]) best = k;
+            if (ok && best != 0 && joint[best] - joint[0] > g_lookback_margin) {
+                DecodedWord fix{};
+                fix.word = std::string(LOOKBACK_MARKER)
+                           + (capped ? capitalise_first(p.cands[best].first) : p.cands[best].first);
+                fix.final_score = joint[best] - joint[0];
+                if (static_cast<int>(results.size()) >= top_k) results.back() = fix;   // callers read top_k entries
+                else results.push_back(fix);
+            }
+        }
+    }
+
     auto t4 = Clock::now();
     tm.lm_us = std::chrono::duration<float, std::micro>(t4 - t3).count();
     tm.total_us = std::chrono::duration<float, std::micro>(t4 - t0).count();

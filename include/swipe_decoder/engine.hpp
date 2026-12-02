@@ -189,6 +189,13 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+
+// Prefix of the extra recognize() result that carries a look-back correction: the rest of the word
+// is the spelling that should replace the previously committed word. Never shown to the user.
+constexpr const char* LOOKBACK_MARKER = "\x01";
+// Evaluation hook for the look-back weights (a = 0 disables it).
+void debug_set_lookback(float a, float margin);
+
 }  // namespace swipe_decoder
 
 #endif  // SWIPE_DECODER_ENGINE_HPP
