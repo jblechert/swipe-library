@@ -1,3 +1,9 @@
+> **Modified version.** This is the `swipede` branch of a copy of FUTO's
+> [swipe-library](https://gitlab.futo.org/keyboard/swipe-library), changed in 2026 for
+> [SwipeDE Keyboard](https://github.com/jblechert/android-keyboard) (German context LM v4 with int8/fp16
+> tables, look-back correction of the previous word, Unicode lowercasing, German scoring entries).
+> See the commits on top of FUTO's master for the changes. Not made or supported by FUTO.
+
 # FUTO Swipe library
 
 This is our open-source C++ library for swipe typing, using the FUTO Swipe models. It depends on ExecuTorch for model inference.
